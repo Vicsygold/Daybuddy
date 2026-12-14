@@ -1,0 +1,65 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isLinkedParent(childId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(childId)/parents/$(request.auth.uid));
+    }
+
+    // User profile documents (role, name, email, appRoleTitle)
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isLinkedParent(userId) ||
+        (isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)/parents/$(userId)));
+      allow create: if isOwner(userId);
+      allow update: if isOwner(userId) || isLinkedParent(userId);
+      allow delete: if isOwner(userId);
+    }
+
+    // Linked parents under a child account
+    match /users/{userId}/parents/{parentId} {
+      allow read: if isOwner(userId) || isOwner(parentId);
+      allow create: if isOwner(userId) || (
+        isOwner(parentId) &&
+        request.resource.data.linkCode is string &&
+        exists(/databases/$(database)/documents/linkCodes/$(request.resource.data.linkCode)) &&
+        get(/databases/$(database)/documents/linkCodes/$(request.resource.data.linkCode)).data.childUid == userId
+      );
+      allow update, delete: if isOwner(userId) || isOwner(parentId);
+    }
+
+    // Linked children list under a parent account
+    match /users/{userId}/children/{childId} {
+      allow read, create, update, delete: if isOwner(userId);
+    }
+
+    // Child activities — child and linked parent(s) can view, add, assign roles, and update
+    match /users/{userId}/activities/{activityId} {
+      allow read, create, update, delete: if isOwner(userId) || isLinkedParent(userId);
+    }
+
+    // Family & activity role settings for a child (managed by linked parent, read by child)
+    match /users/{userId}/settings/{settingId} {
+      allow read: if isOwner(userId) || isLinkedParent(userId);
+      allow create: if isOwner(userId) || isLinkedParent(userId);
+      allow update, delete: if isLinkedParent(userId);
+    }
+
+    // One-time parent-linking codes for existing child accounts (get only, never list)
+    match /linkCodes/{code} {
+      allow get: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.childUid == request.auth.uid;
+      allow delete: if isSignedIn() && (
+        resource.data.childUid == request.auth.uid ||
+        isLinkedParent(resource.data.childUid)
+      );
+    }
+  }
+}
